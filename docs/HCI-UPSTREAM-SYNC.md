@@ -15,7 +15,11 @@ Merging to `main` remains manual, and only that merge triggers the existing HCI 
   resolver may combine diverging `Packages=` lists **only** if the entire
   surrounding mkosi configuration is identical in the three versions.
   HCI-added packages remain added, HCI-removed packages remain removed.
-  Every other conflict is a hard failure requiring manual review.
+  The same strict three-way rule applies to the single-line DNF `exclude=` list
+  in `mkosi.sandbox/etc/dnf/dnf.conf`. HCI's `PackageKit-glib` removal from
+  that list preserves Simple Scan support; unrelated upstream list changes
+  are accepted. Other DNF settings, ambiguous syntax and unsupported paths
+  are refused. Every other conflict requires manual review.
 
 The `00-hci.preset` file enables HCI-specific Gaze, CUPS, and NordVPN
 services without modifying the upstream-owned `01-zirconium.preset`.
@@ -31,7 +35,10 @@ implicitly reinstalled; do not blindly union upstream and fork package lists.
 ## Testing and publishing
 
 Pushing changes to the existing `upstream-sync` branch runs a **read-only** dry run
-against current upstream and the two managed submodules. Its workflow checks
+against current upstream and the managed submodules. Assets and zdots retain
+their branch-tip update policy; the Lonicera live-ISO submodule retains the
+exact upstream gitlink and is verified over HTTPS before proposing a changed
+pin and during dry runs. Its workflow checks
 that custom HCI package choices, local service presets, the signing key and
 workflows remain intact.
 It cannot push, create PRs or publish an image.

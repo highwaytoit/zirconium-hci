@@ -63,8 +63,8 @@ if [ "$last_synced" != "$upstream_sha" ]; then
 
   if [ -s "$patch_file" ]; then
     if ! git apply --3way --index --whitespace=nowarn "$patch_file"; then
-      # Handle only strictly identical mkosi documents whose ONLY
-      # divergent data is a Packages= list. Anything else is unsafe.
+      # Resolve only allowlisted mkosi Packages= or DNF exclude= list
+      # conflicts whose surrounding configuration is identical.
       if ! python3 build-scripts/hci-merge-packages.py; then
         echo '::error::Upstream contains a genuine HCI conflict. No push or PR was performed.' >&2
         exit 1
@@ -105,6 +105,22 @@ if [ -n "$(git ls-files -u)" ]; then
   echo '::error::Unresolved Git conflicts remain; stopping.' >&2
   exit 1
 fi
+# Lonicera is an upstream-pinned live-ISO submodule, not a floating
+# assets/zdots dependency. Verify its exact staged commit over HTTPS
+# when introduced/changed, and on every read-only dry run.
+if git ls-files --error-unmatch -- lonicera >/dev/null 2>&1; then
+  read -r mode pinned stage entry_path <<< "$(git ls-files --stage -- lonicera)"
+  if [ "$mode" != 160000 ] || [ "$stage" != 0 ] || [ "$entry_path" != lonicera ]; then
+    echo '::error::Expected an unconflicted Lonicera gitlink.' >&2
+    exit 1
+  fi
+  if [ "$SYNC_DRY_RUN" = 1 ] || ! git diff --cached --quiet -- .gitmodules lonicera; then
+    git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --checkout -- lonicera
+    test "$(git -C lonicera rev-parse HEAD)" = "$pinned"
+    echo "Verified upstream-pinned Lonicera commit: $pinned"
+  fi
+fi
+
 git -c core.whitespace=-blank-at-eol diff --cached --check
 git diff --cached --stat
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -147,9 +163,9 @@ cosign.pub (fork signing identity), build-scripts/hci-*, local mkosi
 configuration snippets, and 00-hci.preset (HCI service enablement).
 See docs/HCI-UPSTREAM-SYNC.md.
 
-Package-only text conflicts may be combined automatically with local additions
-and removals preserved. All non-package conflicts stop for manual review.
-This same PR may contain assets/zdots submodule updates.
+Allowlisted mkosi Packages= and DNF exclude= list conflicts may be combined
+with local additions/removals preserved. Other conflicts stop for review.
+Assets/zdots follow their configured branches; Lonicera stays upstream-pinned.
 
 This PR is NOT auto-merged. Merging into main triggers the HCI image build.
 EOF

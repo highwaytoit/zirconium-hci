@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve only truly mechanical mkosi Packages= list conflicts.
+"""Resolve only mechanical mkosi Packages= and DNF exclude= list conflicts.
 
 Do not guess about scripts, section changes, or non-package settings.
 """
@@ -58,7 +58,51 @@ def merge(base, ours, theirs):
     return content.encode("utf-8"), added_locally, removed_locally
 
 
+DNF_PATH = "mkosi.sandbox/etc/dnf/dnf.conf"
+DNF_TOKEN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+*?:-]*$")
+
+
+def parse_dnf_excludes(blob):
+    text = blob.decode("utf-8")
+    if "\r" in text or not text.endswith("\n"):
+        raise ValueError("Expected LF-terminated DNF configuration")
+    lines = text.splitlines(keepends=True)
+    sections = [line.strip() for line in lines if line.lstrip().startswith("[")]
+    if sections != ["[main]"]:
+        raise ValueError("Expected a single DNF [main] section")
+    starts = [i for i, line in enumerate(lines)
+              if re.match(r"^\s*(?:exclude|excludepkgs)\s*=", line, re.I)]
+    if len(starts) != 1 or not lines[starts[0]].startswith("exclude="):
+        raise ValueError("Expected exactly one plain DNF exclude= assignment")
+    at = starts[0]
+    if not any(line.strip() == "[main]" for line in lines[:at]):
+        raise ValueError("DNF exclude= must be in [main]")
+    if at + 1 < len(lines) and lines[at + 1].startswith((" ", "\t")) and lines[at + 1].strip():
+        raise ValueError("Multiline DNF exclude= is not supported")
+    tokens = lines[at][len("exclude="):].split()
+    if not tokens or len(tokens) != len(set(tokens)) or not all(DNF_TOKEN.fullmatch(p) for p in tokens):
+        raise ValueError("Empty, duplicate or complex DNF exclude= tokens")
+    return "".join(lines[:at]), tokens, "".join(lines[at + 1:])
+
+
+def merge_dnf_excludes(base, ours, theirs):
+    bp, b, bs = parse_dnf_excludes(base)
+    op, o, os = parse_dnf_excludes(ours)
+    tp, t, ts = parse_dnf_excludes(theirs)
+    if (bp, bs) != (op, os) or (bp, bs) != (tp, ts):
+        raise ValueError("Non-exclude DNF configuration changed")
+    added_locally = set(o) - set(b)
+    removed_locally = set(b) - set(o)
+    result = [p for p in t if p not in removed_locally]
+    result.extend(p for p in o if p in added_locally and p not in result)
+    if not result:
+        raise ValueError("Merged DNF exclusion list is empty")
+    return (tp + "exclude=" + " ".join(result) + "\n" + ts).encode("utf-8"), added_locally, removed_locally
+
+
 def allowed(path):
+    if path == DNF_PATH:
+        return True
     parts = PurePosixPath(path).parts
     if not path.endswith(".conf"):
         return False
@@ -87,7 +131,8 @@ def resolve():
         if any(mode != "100644" for mode, _ in stages.values()):
             raise ValueError(f"Manual resolution required: {path} (non-regular file)")
         try:
-            content, added, removed = merge(
+            merger = merge_dnf_excludes if path == DNF_PATH else merge
+            content, added, removed = merger(
                 *(git("cat-file", "blob", stages[s][1]) for s in (1, 2, 3))
             )
         except (UnicodeError, ValueError) as exc:
@@ -97,12 +142,13 @@ def resolve():
         with open(path, "wb") as out:
             out.write(content)
         subprocess.check_call(("git", "add", "--", path))
-        print(f"Safe package-list merge: {path}")
+        kind = "DNF exclude-list" if path == DNF_PATH else "package-list"
+        print(f"Safe {kind} merge: {path}")
         print(f"  Preserved HCI additions: {', '.join(sorted(added)) or '(none)'}")
         print(f"  Preserved HCI removals: {', '.join(sorted(removed)) or '(none)'}")
     if git("ls-files", "-u", "-z"):
         raise ValueError("Conflicts remain after attempted package merge")
-    print(f"Resolved {len(resolved)} strictly package-only conflict(s)")
+    print(f"Resolved {len(resolved)} strictly list-only conflict(s)")
 
 
 if __name__ == "__main__":
