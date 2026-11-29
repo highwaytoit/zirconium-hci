@@ -49,5 +49,49 @@ class PackageMergeTests(unittest.TestCase):
         self.assertFalse(module.allowed("cosign.pub"))
 
 
+def dnf_doc(tokens, prefix="[main]\nmax_parallel_downloads=10\n"):
+    return (prefix + "exclude=" + " ".join(tokens) + "\n").encode()
+
+
+class DnfExcludeMergeTests(unittest.TestCase):
+    def test_simple_scan_and_anaconda_regression(self):
+        base = dnf_doc(["chrony", "PackageKit", "PackageKit-glib", "rsyslog*", "sssd*"])
+        ours = dnf_doc(["chrony", "PackageKit", "rsyslog*", "sssd*"])
+        theirs = dnf_doc(["PackageKit", "PackageKit-glib", "rsyslog*", "sssd*"])
+        merged, added, removed = module.merge_dnf_excludes(base, ours, theirs)
+        self.assertEqual(merged, dnf_doc(["PackageKit", "rsyslog*", "sssd*"]))
+        self.assertEqual(added, set())
+        self.assertEqual(removed, {"PackageKit-glib"})
+
+    def test_independent_additions_and_removals(self):
+        base = dnf_doc(["a", "b", "c"])
+        ours = dnf_doc(["b", "c", "hci*"])
+        theirs = dnf_doc(["a", "c", "upstream", "hci*"])
+        merged, added, removed = module.merge_dnf_excludes(base, ours, theirs)
+        self.assertEqual(merged, dnf_doc(["c", "upstream", "hci*"]))
+        self.assertEqual(added, {"hci*"})
+        self.assertEqual(removed, {"a"})
+
+    def test_reject_changed_other_settings(self):
+        base = dnf_doc(["a"])
+        ours = dnf_doc(["a", "b"])
+        theirs = dnf_doc(["a", "c"], "[main]\nmax_parallel_downloads=20\n")
+        with self.assertRaisesRegex(ValueError, "Non-exclude"):
+            module.merge_dnf_excludes(base, ours, theirs)
+
+    def test_reject_ambiguous_syntax(self):
+        for bad in (b"[main]\nexclude=a,a\n", b"[main]\nexclude=a a\n",
+                    b"[main]\nexclude=a\nexclude=b\n", b"[main]\nexclude=a\nexcludepkgs=b\n",
+                    b"[main]\nexclude=a\n  b\n", b"[main]\nexclude=a # comment\n",
+                    b"[main]\nexclude=a\n[other]\n", b"[main]\nexclude=\n"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                module.parse_dnf_excludes(bad)
+
+    def test_exact_path_allowlist(self):
+        self.assertTrue(module.allowed(module.DNF_PATH))
+        self.assertFalse(module.allowed("mkosi.extra/etc/dnf/dnf.conf"))
+        self.assertFalse(module.allowed("mkosi.sandbox/etc/dnf/other.conf"))
+
+
 if __name__ == "__main__":
     unittest.main()
