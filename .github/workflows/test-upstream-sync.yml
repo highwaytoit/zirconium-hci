@@ -64,27 +64,3 @@ jobs:
           git -c core.whitespace=-blank-at-eol diff --cached --check -- . ":(top,exclude)$ISO_TEMPLATE"
           git -c core.whitespace=-blank-at-eol,-blank-at-eof diff --cached --check -- "$ISO_TEMPLATE"
           echo 'PASS: custom packages, Simple Scan dependency, local service presets, pinned submodule and workflow ownership preserved.'
-
-      - name: Export verified staged tree for this repair
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import base64, json, subprocess
-          def git(*args):
-              return subprocess.check_output(["git", *args])
-          for name in git("diff", "--cached", "--name-only", "--no-renames", "-z").split(b"\0"):
-              if not name:
-                  continue
-              path = name.decode("utf-8")
-              entry = git("ls-files", "--stage", "-z", "--", path)
-              if not entry:
-                  item = {"path": path, "sha": None}
-              else:
-                  meta, actual = entry.rstrip(b"\0").split(b"\t", 1)
-                  mode, sha, stage = meta.decode().split()
-                  assert actual == name and stage == "0"
-                  item = {"path": path, "mode": mode, "sha": sha}
-                  if mode != "160000":
-                      item["data"] = base64.b64encode(git("cat-file", "blob", sha)).decode()
-              print("HCI_SYNC_TREE " + json.dumps(item, separators=(",", ":")))
-          PY
