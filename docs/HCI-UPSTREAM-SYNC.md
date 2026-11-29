@@ -42,6 +42,8 @@ pin and during dry runs. Its workflow checks
 that custom HCI package choices, local service presets, the signing key and
 workflows remain intact.
 It cannot push, create PRs or publish an image.
+The upstream Anaconda `interactive-defaults.ks.tmpl` is kept byte-for-byte;
+only its trailing blank-line check is relaxed. Other whitespace checks remain.
 
 The production sync runs once daily or on manual dispatch. It proposes a
 single `upstream-sync` PR and never auto-merges. If any unexpected conflict

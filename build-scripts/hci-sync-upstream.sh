@@ -121,7 +121,12 @@ if git ls-files --error-unmatch -- lonicera >/dev/null 2>&1; then
   fi
 fi
 
-git -c core.whitespace=-blank-at-eol diff --cached --check
+# Upstream's Anaconda template intentionally arrives with a blank EOF
+# line. Preserve its exact bytes and relax only that whitespace rule for
+# this path; all other files retain the normal checks.
+iso_template='mkosi.profiles/liveiso-bootc-ostree/mkosi.extra/usr/share/anaconda/interactive-defaults.ks.tmpl'
+git -c core.whitespace=-blank-at-eol diff --cached --check -- . ":(top,exclude)$iso_template"
+git -c core.whitespace=-blank-at-eol,-blank-at-eof diff --cached --check -- "$iso_template"
 git diff --cached --stat
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {

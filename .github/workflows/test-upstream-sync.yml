@@ -60,5 +60,7 @@ jobs:
             exit 1
           fi
           test -z "$(git ls-files -u)"
-          git -c core.whitespace=-blank-at-eol diff --cached --check
+          ISO_TEMPLATE='mkosi.profiles/liveiso-bootc-ostree/mkosi.extra/usr/share/anaconda/interactive-defaults.ks.tmpl'
+          git -c core.whitespace=-blank-at-eol diff --cached --check -- . ":(top,exclude)$ISO_TEMPLATE"
+          git -c core.whitespace=-blank-at-eol,-blank-at-eof diff --cached --check -- "$ISO_TEMPLATE"
           echo 'PASS: custom packages, Simple Scan dependency, local service presets, pinned submodule and workflow ownership preserved.'
