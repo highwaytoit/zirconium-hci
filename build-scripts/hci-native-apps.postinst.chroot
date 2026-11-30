@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+preserve_opt_payload() {
+    local package=$1 vendor_dir=$2 files path found=no
+    files=$(rpm -ql "$package")
+    while IFS= read -r path; do
+        case "$path" in
+            "$vendor_dir"|"$vendor_dir"/*) found=yes ;;
+            /opt/*)
+                echo "Unexpected /opt path in $package: $path" >&2
+                return 1
+                ;;
+        esac
+    done <<< "$files"
+    [[ $found == yes ]] || return 0
+
+    local factory_dir="/usr/share/factory$vendor_dir"
+    if [[ ! -d $vendor_dir || -L $vendor_dir || -e $factory_dir || -L $factory_dir ]]; then
+        echo "Cannot preserve $package payload from $vendor_dir to $factory_dir" >&2
+        return 1
+    fi
+    mkdir -p /usr/share/factory/opt
+    mv -T "$vendor_dir" "$factory_dir"
+    printf 'L /var%s - - - - %s\n' "$vendor_dir" "$factory_dir"
+}
+
+check_localsend_launcher() {
+    local files launcher target bundled
+    files=$(rpm -ql localsend_app)
+    for launcher in /usr/bin/localsend /usr/bin/localsend_app; do
+        if target=$(realpath -e "$launcher" 2>/dev/null) && [[ -f $target && -x $target ]] \
+            && grep -Fxq -- "$target" <<< "$files"; then
+            return 0
+        fi
+    done
+
+    bundled=/usr/share/localsend_app/localsend_app
+    if [[ -f $bundled && -x $bundled && ! -L $bundled ]] && grep -Fxq -- "$bundled" <<< "$files"; then
+        ln -s "$bundled" /usr/bin/localsend_app
+        return
+    fi
+    echo 'LocalSend RPM has no supported native executable for Strata' >&2
+    return 1
+}
+
+echo 'RPM metadata for Brave'
+rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' brave-browser
+rpm -q --requires --list --scripts --triggers --filetriggers brave-browser
+
+if [[ $ARCHITECTURE == x86-64 ]]; then
+    check_localsend_launcher
+fi
+
+if [[ " ${PROFILES:-} " == *' bootc-ostree '* ]]; then
+    # Preserve vendor paths at runtime after the bootc profile redirects /opt.
+    # Keep payloads under immutable /usr so image updates replace them as a unit.
+    {
+        preserve_opt_payload brave-browser /opt/brave.com
+        if [[ $ARCHITECTURE == x86-64 ]]; then
+            preserve_opt_payload bitwarden /opt/Bitwarden
+            preserve_opt_payload localsend_app /opt/localsend_app
+        fi
+    } > /usr/lib/tmpfiles.d/99-hci-native-apps.conf
+fi

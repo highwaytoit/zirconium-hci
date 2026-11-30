@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+test "$ARCHITECTURE" = x86-64
+
+ghcurl="$SRCDIR/build-scripts/ghcurl"
+package_dir="$SRCDIR/build-scripts/hci-desktop-rpms"
+download_dir=$(mktemp -d "$package_dir/.download.XXXXXX")
+trap 'rm -rf "$download_dir"' EXIT
+
+bitwarden_repo=bitwarden/clients
+localsend_repo=localsend/localsend
+stable_version='[0-9]+\.[0-9]+\.[0-9]+'
+
+list_bitwarden_releases() {
+    local page=1 releases count
+    while true; do
+        releases=$("$ghcurl" "https://api.github.com/repos/$bitwarden_repo/releases?per_page=100&page=$page" -f) || return
+        count=$(jq -e 'select(type == "array") | length' <<< "$releases") || return
+        jq -c --arg tag "^desktop-v${stable_version}$" '
+            .[] | select(.draft == false and .prerelease == false and (.tag_name | test($tag)))
+        ' <<< "$releases" || return
+        if (( count < 100 )); then
+            break
+        fi
+        (( page += 1 ))
+    done
+}
+
+download_rpm() {
+    local repo=$1 release=$2 asset=$3 name=$4
+    local tag digest rpm_file identity
+    tag=$(jq -er '.tag_name' <<< "$release")
+    digest=$(jq -er --arg name "$asset" '
+        [.assets[] | select(.name == $name)]
+        | if length != 1 then error("Expected exactly one release asset named " + $name)
+          else .[0].digest // ""
+          end
+    ' <<< "$release")
+    if [[ ! $digest =~ ^sha256:[0-9a-fA-F]{64}$ ]]; then
+        echo "Release asset has no usable GitHub SHA-256 digest: $asset" >&2
+        return 1
+    fi
+
+    rpm_file="$package_dir/$name.rpm"
+    if [[ ! -f $rpm_file || -L $rpm_file ]] ||
+        ! printf '%s  %s\n' "${digest#sha256:}" "$rpm_file" | sha256sum --check --strict --status; then
+        rpm_file="$download_dir/$name.rpm"
+        curl --retry 3 --retry-delay 2 --retry-max-time 60 -fsSLo "$rpm_file" \
+            "https://github.com/$repo/releases/download/$tag/$asset"
+        printf '%s  %s\n' "${digest#sha256:}" "$rpm_file" | sha256sum --check --strict
+    fi
+
+    identity=$(rpm -qp --qf '%{NAME}.%{ARCH}' "$rpm_file")
+    if [[ $identity != "$name.x86_64" ]]; then
+        echo "Unexpected RPM identity for $asset: $identity (expected $name.x86_64)" >&2
+        return 1
+    fi
+    echo "RPM metadata for $asset ($identity)"
+    rpm -qp --requires --list --scripts --triggers --filetriggers "$rpm_file"
+}
+
+bitwarden_release=$(list_bitwarden_releases | jq -cse '
+    max_by(.tag_name | ltrimstr("desktop-v") | split(".") | map(tonumber))
+    // error("No stable Bitwarden desktop release found")
+')
+bitwarden_tag=$(jq -r '.tag_name' <<< "$bitwarden_release")
+download_rpm "$bitwarden_repo" "$bitwarden_release" "bit-Bitwarden-${bitwarden_tag#desktop-v}-x86_64.rpm" bitwarden
+
+localsend_release=$("$ghcurl" "https://api.github.com/repos/$localsend_repo/releases/latest" -f)
+localsend_tag=$(jq -er --arg tag "^v${stable_version}$" '
+    if .draft == false and .prerelease == false and (.tag_name | test($tag)) then .tag_name
+    else error("Unexpected LocalSend stable release")
+    end
+' <<< "$localsend_release")
+download_rpm "$localsend_repo" "$localsend_release" "LocalSend-${localsend_tag#v}-linux-x86-64.rpm" localsend_app
+
+# Publish only after both assets pass verification. Stable filenames keep one RPM per app.
+shopt -s nullglob
+for rpm_file in "$download_dir"/*.rpm; do
+    mv -T "$rpm_file" "$package_dir/${rpm_file##*/}"
+done

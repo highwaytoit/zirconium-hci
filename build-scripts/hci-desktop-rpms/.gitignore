@@ -1,0 +1,3 @@
+# mkosi requires the configured package directory to exist before sync runs.
+*
+!.gitignore
