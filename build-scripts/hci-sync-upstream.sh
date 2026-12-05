@@ -4,7 +4,7 @@ set -euo pipefail
 
 : "${SYNC_BASE_BRANCH:=main}"
 : "${SYNC_DRY_RUN:=0}"
-: "${GH_REPO:=highwaytoit/zirconium-hci}"
+: "${GH_REPO:=iegorch86/zirconium-hci}"
 upstream_url='https://github.com/zirconium-dev/zirconium.git'
 
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$upstream_url"
@@ -51,7 +51,10 @@ if [ "$last_synced" != "$upstream_sha" ]; then
 
   # HCI owns CI, signing identity and custom configurations; upstream owns
   # other source files. Never copy upstream signing keys or CI automation.
+  # Assets and zdots are advanced exclusively by the branch-tip updater below.
   git diff --binary --full-index --no-renames "$last_synced" "$upstream_sha" -- . \
+    ':(top,literal,exclude)assets' \
+    ':(top,literal,exclude)mkosi.extra/usr/share/zirconium/zdots' \
     ':(top,exclude)README.md' \
     ':(top,glob,exclude).github/**' \
     ':(top,exclude)renovate.json' \
@@ -62,18 +65,20 @@ if [ "$last_synced" != "$upstream_sha" ]; then
     ':(top,exclude)mkosi.extra/usr/lib/systemd/system-preset/00-hci.preset' > "$patch_file"
 
   if [ -s "$patch_file" ]; then
-    if ! git apply --3way --index --whitespace=nowarn "$patch_file"; then
+    if git -c rerere.enabled=false apply --3way --index --whitespace=nowarn "$patch_file"; then
+      :
+    else
+      apply_status=$?
       # Resolve only allowlisted mkosi Packages= or DNF exclude= list
-      # conflicts whose surrounding configuration is identical.
-      if ! python3 build-scripts/hci-merge-packages.py; then
+      # conflicts whose surrounding configuration is identical. Without
+      # --reject, Git writes the complete index or leaves it untouched on
+      # an application error. The helper requires actual unmerged entries.
+      if [ "$apply_status" -ne 1 ] || ! python3 build-scripts/hci-merge-packages.py; then
         echo '::error::Upstream contains a genuine HCI conflict. No push or PR was performed.' >&2
         exit 1
       fi
     fi
   fi
-  mkdir -p .github
-  printf '%s\n' "$upstream_sha" > .github/upstream-sync.sha
-  git add -- .github/upstream-sync.sha
 fi
 
 # Preserve existing submodule update policy, matching configured branches.
@@ -119,6 +124,12 @@ if git ls-files --error-unmatch -- lonicera >/dev/null 2>&1; then
     test "$(git -C lonicera rev-parse HEAD)" = "$pinned"
     echo "Verified upstream-pinned Lonicera commit: $pinned"
   fi
+fi
+
+if [ "$last_synced" != "$upstream_sha" ]; then
+  mkdir -p .github
+  printf '%s\n' "$upstream_sha" > .github/upstream-sync.sha
+  git add -- .github/upstream-sync.sha
 fi
 
 # Upstream's Anaconda template intentionally arrives with a blank EOF
