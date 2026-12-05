@@ -22,8 +22,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Unit tests for safe merge and refusal cases
-        run: python3 -m unittest discover -s tests -p 'test_hci_merge_packages.py' -v
+      - name: Test sync ownership, safe merges and refusal cases
+        run: python3 -m unittest discover -s tests -p 'test_hci_*.py' -v
 
       - name: Dry-run sync against actual Zirconium upstream
         env:
@@ -35,17 +35,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          HCI_PKG=mkosi.profiles/base-desktop/mkosi.conf.d/fedora/mkosi.conf.d/99-hci-desktop.conf
+          HCI_PKG=mkosi.conf.d/fedora/mkosi.conf.d/hci-packages.conf
+          SHARED_PKG=mkosi.conf.d/fedora/mkosi.conf.d/zirconium.conf
+          HCI_DESKTOP_PKG=mkosi.profiles/base-desktop/mkosi.conf.d/fedora/mkosi.conf.d/99-hci-desktop.conf
           BASE_PKG=mkosi.profiles/base-desktop/mkosi.conf.d/fedora/mkosi.conf.d/base-desktop.conf
           HCI_PRESET=mkosi.extra/usr/lib/systemd/system-preset/00-hci.preset
           UPSTREAM_PRESET=mkosi.extra/usr/lib/systemd/system-preset/01-zirconium.preset
-          grep -qx '    gvfs-afc' "$HCI_PKG"
+          grep -qx '    gvfs-afc' "$HCI_DESKTOP_PKG"
           grep -qx '    gutenprint-cups' "$BASE_PKG"
-          grep -qx '    virt-manager' mkosi.conf.d/fedora/mkosi.conf.d/zirconium.conf
-          ! grep -qx '    nautilus' mkosi.conf.d/fedora/mkosi.conf.d/zirconium.conf
+          for package in \
+            bubblewrap desktop-file-utils edk2-ovmf ffmpeg ffmpegthumbnailer fontconfig \
+            gpu-screen-recorder gstreamer1 gstreamer1-plugin-libav gstreamer1-plugins-base gstreamer1-plugins-good gtk4 \
+            gtksourceview5 gvfs ImageMagick libvirt libvirt-daemon-config-network libvirt-nss \
+            poppler-glib python3-img2pdf qemu qemu-char-spice qemu-device-display-virtio-gpu qemu-device-display-virtio-gpu-gl \
+            qemu-device-display-virtio-vga qemu-device-display-virtio-vga-gl qemu-device-usb-redirect qemu-img qemu-system-x86-core tesseract-langpack-eng \
+            virt-manager virt-viewer wf-recorder xdg-utils zbar; do
+            grep -Fxq "    $package" "$HCI_PKG"
+            if grep -Fxq "    $package" "$SHARED_PKG"; then
+              echo "::error::$package is listed in both package snippets."
+              exit 1
+            fi
+          done
+          if grep -Eq '^    (hyfetch|nautilus|nautilus-python|fcitx5-(chinese-addons|mozc|rime))$' "$SHARED_PKG" "$HCI_PKG"; then
+            echo '::error::An intentionally removed package returned.'
+            exit 1
+          fi
+          grep -qx 'Packages=brave-browser' mkosi.conf.d/hci-brave.conf
+          grep -qx '    bitwarden' mkosi.conf.d/hci-desktop-rpms.conf
+          grep -qx '    localsend_app' mkosi.conf.d/hci-desktop-rpms.conf
+          grep -qx '    simple-scan' mkosi.conf.d/fedora/mkosi.conf.d/printing-scanning.conf
           for unit in gazed.service cups.service nordvpnd.socket nordvpnd.service zirconium-nordvpn-user-sync.service zirconium-nordvpn-user-sync.path; do
             grep -qx "enable $unit" "$HCI_PRESET"
-            ! grep -qx "enable $unit" "$UPSTREAM_PRESET"
+            if grep -qx "enable $unit" "$UPSTREAM_PRESET"; then
+              echo "::error::HCI service $unit is enabled in the upstream preset."
+              exit 1
+            fi
           done
           grep -qx 'enable input-remapper.service' "$UPSTREAM_PRESET"
           grep -qx 'enable cardwired.service' "$UPSTREAM_PRESET"
@@ -53,9 +77,39 @@ jobs:
           python3 -c 'from pathlib import Path; lines = Path("mkosi.sandbox/etc/dnf/dnf.conf").read_text().splitlines(); tokens = next(line.split("=", 1)[1].split() for line in lines if line.startswith("exclude=")); assert "PackageKit-glib" not in tokens, "Simple Scan dependency excluded"; assert "PackageKit" in tokens, "PackageKit exclusion lost"'
           if git ls-files --error-unmatch -- lonicera >/dev/null 2>&1; then
             test "$(git -C lonicera rev-parse HEAD)" = "$(git rev-parse :lonicera)"
+            test "$(git rev-parse refs/remotes/upstream/main:lonicera)" = "$(git rev-parse :lonicera)"
           fi
+          FASTFETCH=mkosi.extra/usr/share/factory/etc/xdg/fastfetch/config.jsonc
+          test -f "$FASTFETCH"
+          test "$(readlink -f mkosi.extra/usr/share/zirconium/fastfetch.jsonc)" = "$(realpath "$FASTFETCH")"
+          test ! -e mkosi.profiles/liveiso-bootc-ostree/mkosi.extra/usr/share/zirconium/fastfetch.jsonc
+          grep -Fxq 'L /etc/xdg/fastfetch/config.jsonc' mkosi.extra/usr/lib/tmpfiles.d/99-zirconium-factory.conf
+          grep -Fq -- '--config /etc/xdg/fastfetch/config.jsonc' mkosi.extra/usr/bin/glorpfetch
+          test ! -e mkosi.extra/usr/bin/zfetch
+          test ! -e mkosi.extra/usr/share/factory/etc/profile.d/zfetch.sh
+          test ! -e mkosi.extra/usr/lib/systemd/user/fcitx5.service
+          for id in org.fcitx.Fcitx5 org.fcitx.Fcitx5.Addon.{Mozc,ChineseAddons,Rime}; do
+            grep -Fxq "[Flatpak Preinstall $id]" mkosi.extra/usr/share/flatpak/preinstall.d/zirconium.preinstall
+          done
+          if grep -Eq 'zfetch|hyfetch|pronouns|toggle-fcitx5|fcitx5\.service|/etc/profile.d/fcitx5.sh' \
+            "$FASTFETCH" mkosi.extra/usr/lib/tmpfiles.d/99-zirconium-factory.conf \
+            mkosi.extra/usr/lib/systemd/user-preset/01-zirconium.preset \
+            mkosi.extra/usr/share/zirconium/just/00-start.just; then
+            echo '::error::Obsolete startup, input method or Fastfetch configuration returned.'
+            exit 1
+          fi
+          ZDOTS=mkosi.extra/usr/share/zirconium/zdots
+          git submodule update --init --checkout -- "$ZDOTS"
+          BINDS=$ZDOTS/system/niri/includes/binds.kdl
+          test "$(grep -Fxc '    Mod+E hotkey-overlay-title="Open File Manager" { spawn "nautilus"; }' "$BINDS")" -eq 1
+          grep -Fq '{ spawn "strata"; }' mkosi.postinst.chroot
+          grep -Fq 'test "$(grep -Fxc "$nautilus_bind" "$binds")" -eq 1' mkosi.postinst.chroot
+          grep -Fxq 'inode/directory=io.github.lgse.Strata.desktop;' mkosi.extra/usr/share/applications/mimeapps.list
+          grep -Eq 'XF86MonBrightnessUp .*"brightness" "increment"' "$BINDS"
+          grep -Eq 'XF86MonBrightnessDown .*"brightness" "decrement"' "$BINDS"
+          grep -Eq 'XF86AudioRaiseVolume .*"audio" "increment"' "$BINDS"
           cmp cosign.pub <(git show "origin/${GITHUB_REF_NAME}:cosign.pub")
-          if git diff --cached --name-only | grep -Eq '^(.github/workflows/|cosign.pub$|README.md$|.*99-hci.*\.conf$|.*/00-hci\.preset$)'; then
+          if git diff --cached --name-only | grep -Eq '^(.github/workflows/|cosign.pub$|README.md$|.*/(99-)?hci-.*\.conf$|.*/00-hci\.preset$)'; then
             echo '::error::HCI-owned files were staged by upstream sync.' >&2
             exit 1
           fi
